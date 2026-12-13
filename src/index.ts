@@ -1,18 +1,6 @@
 /**
- * Drop the pending prompts a forked Session inherited from its source.
- *
- * A fork seeds the child with a prefix of the source's event log. The branch
- * cut runs from the boundary `turn/end` forward to the next `turn/start`, so an
- * `agent/inbox/spliced` insertion the source had not claimed yet lands inside
- * the seed while the claim that removes it, which happens right after the next
- * `turn/start`, stays behind. The child's inbox projection then reads that
- * message as still pending, and the child's first turn claims the source
- * session's prompt instead of the one the operator just typed.
- *
- * Pending input is live state, not history: it describes what one Agent is
- * about to run, and that Agent is the source, not the child. This plugin
- * therefore clears the inbox of every Agent built from a seed, at the boundary
- * where it is created.
+ * 在分叉 Agent 开始消费队列前, 取消从源会话继承的待领消息.
+ * 默认分叉和显式分叉都保留所选前缀中的队列, 但不会继承未完成的领取.
  *
  * @module dsh-fork-inbox-guard
  */
@@ -23,28 +11,26 @@ import type { Context } from '@deepseek-ai/cordis'
 export const name = 'dsh-fork-inbox-guard'
 
 export function apply(ctx: Context): void {
-  ctx.on('agent/created', async (payload: { agent: Agent; source: SessionStartSource }) => {
-    if (!inheritedPendingInput(payload.agent, payload.source)) return
-    payload.agent.inbox.clear()
-    ctx.logger.info(
-      `fork-inbox-guard: dropped the pending inbox of seeded session "${payload.agent.id}"`,
-    )
-  })
+  ctx.on('agent/created', async ({ agent, source }) => {
+    if (!inheritedPendingInput(agent, source)) return
+    const { session, inbox } = agent
+    // setup 和更早的监听器可能已投递新任务. 只读子会话自己的短后缀,
+    // 且只处理读取前已在队列里的消息, 不影响读取期间的新投递.
+    const pending = [...inbox.nextStep, ...inbox.nextTurn]
+    const own = new Set<string>()
+    for (const event of await session.readEvents(session.inheritedEventCount)) {
+      if (event.type !== 'agent/inbox/spliced') continue
+      for (const message of event.data.inserted) own.add(message.id)
+    }
+    let removed = 0
+    for (const message of pending) {
+      if (!own.has(message.id) && inbox.remove(message.id)) removed++
+    }
+    if (removed > 0) ctx.logger.info(`fork-inbox-guard: 会话 ${agent.id} 已取消 ${removed} 条继承消息`)
+  }, { prepend: true })
 }
 
-/**
- * Whether one newly started Agent carries pending input that belongs to
- * another Session.
- *
- * `startup` is the source every `agents.create()` publishes, and `resume` is
- * the only other source that builds an Agent over an existing log. A resume
- * must keep its inbox: those messages were queued for that same Session and
- * are still its work. `clear` and `compact` operate on an Agent that is already
- * running, so they never describe a fork child.
- * @param agent - the Agent whose lifecycle just started.
- * @param source - how that lifecycle started.
- * @returns whether the Agent's pending input was inherited rather than queued for it.
- */
+/** 仅新建的分叉需要检查消息归属. 恢复会话保留其全部队列. */
 export function inheritedPendingInput(agent: Agent, source: SessionStartSource): boolean {
   if (source !== 'startup') return false
   if (!agent.session.header.isSeeded) return false

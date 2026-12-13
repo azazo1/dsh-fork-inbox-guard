@@ -4,28 +4,30 @@ DeepSeek Harness Host 插件: 分叉会话时丢掉子会话从源会话继承�
 
 ## 现象
 
-源会话有一个回合正在跑 (或有排队消息) 时点 Fork, 然后在子会话里发一条新提示词, 子会话会先把**源会话**那条还没被消费的提示词执行一遍, 你自己的提示词被推到下一轮. 同一条命令可能被跑两次.
+如果选中的分叉历史里还有源会话的待领消息, 子会话可能先执行这条消息, 而把你刚发的提示词推到下一轮.
 
-两个入口都会出现: 侧边栏会话行的 Fork session, 消息菜单的 Branch into a new conversation.
+DSH 0.3.0-rc.1 的默认分叉已经排除最后一个完整回合结束后新排队的消息. 如果消息在回合结束前就已排队, 或手动指定的分叉位置包含它, 仍可能发生继承.
 
 ## 原因
 
-Fork 用源会话日志的一段前缀给子会话做 seed. 切点从边界的 `turn/end` 往后扫到下一个 `turn/start`, 于是 `agent/inbox/spliced` 的"插入"落进了 seed, 而把它取走的"领取"发生在下一个 `turn/start` 之后, 留在源会话里. 子会话的 inbox 投影就认为那条消息还挂着.
+Fork 用源会话日志的一段前缀给子会话做 seed. 如果这段历史包含 `agent/inbox/spliced` 的插入事件, 却没有包含对应的领取事件, 子会话的 inbox 投影就会重建这条待领消息. `session/end-seed` 只清理未完成的领取状态, 不清空待领队列.
 
 待领输入描述的是"某个 Agent 接下来要跑什么", 而那个 Agent 是源会话. 所以它是活状态, 不是历史, 不该跟着 seed 走.
 
 ## 做法
 
-插件在 `agent/created` 上判断: 这次启动是不是 `startup` (即 `agents.create()`, fork 的两条路径都走它), 会话头是不是带 seed (`isSeeded`), 以及 inbox 里是不是真有待领消息. 三条都成立才调一次 `inbox.clear()`, 并记一行 info 日志.
+插件在 `agent/created` 上判断: 这次启动是不是 `startup` (包括 `agents.createFromData` 的 `create` 模式), 会话头是不是带 seed (`isSeeded`), 以及 inbox 里是不是真有待领消息. 三条都成立才从 `inheritedEventCount` 起读取子会话的事件, 排除初始化时投递的消息, 再按 ID 取消其余继承消息.
 
 - 没有待领消息时不写任何事件, 是真正的空操作.
-- 有待领消息时会写一条带 `outcome: 'canceled'` 的 `agent/inbox/spliced`, 子会话日志里留下"继承了但已作废"的记录, 而不是无声抹掉.
+- 每取消一条继承消息都会写一条带 `outcome: 'canceled'` 的 `agent/inbox/spliced`. 其他插件在子会话初始化时投递的提示词和上下文仍然保留.
 - `resume` 不动: 那些消息本来就是排给这个会话的, 是它自己的工作.
 - 没 seed 的新会话不动: 那时 inbox 里的东西是它自己的第一句提示词.
 
-覆盖的入口: 侧边栏 Fork, 消息菜单 Branch, subagent 的 fork provider, agent-team 的 `context: 'fork'` 队友, 以及裸 `sessions.fork()` 之后建起来的 agent.
+普通分叉和子代理分叉都以 `isSeeded` 判断是否继承历史, 无需依赖父会话 ID. 仅复制会话数据不会触发插件, 恢复已有分叉会话也保留待领消息.
 
 ## 安装
+
+支持的 DSH 版本范围为 `^0.3.0-rc.1`.
 
 在插件目录:
 
@@ -48,7 +50,7 @@ dsh plugin --profile web remove dsh-fork-inbox-guard
 插件同时通过 `ctx.logger` 记一行:
 
 ```
-fork-inbox-guard: dropped the pending inbox of seeded session "session-xxxx"
+fork-inbox-guard: 会话 session-xxxx 已取消 1 条继承消息
 ```
 
 默认的 web profile 不装 console logger, 这一行不会打到终端; 需要看到它的话, 自行挂载 `@deepseek-ai/cordis-plugin-logger-console`. 没有这行说明这次分叉没有可丢的东西, 是正常的.

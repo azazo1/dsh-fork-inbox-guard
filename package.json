@@ -27,16 +27,17 @@
     "check": "pnpm run typecheck && pnpm run test && pnpm pack --dry-run"
   },
   "engines": {
-    "node": "^22.19 || >=24"
+    "node": "^22.19 || >=24",
+    "dsh": "^0.3.0-rc.1"
   },
   "packageManager": "pnpm@11.24.0",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-agent": ">=0.2.0-rc.1 <0.3.0"
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.1"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "^4.0.4",
-    "@deepseek-ai/dsh-agent": ">=0.2.0-rc.1 <0.3.0",
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.1",
     "@types/node": "^22.19.0",
     "typescript": "^5.9.0"
   },
