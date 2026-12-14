@@ -1,14 +1,18 @@
 # dsh-fork-inbox-guard
 
-DeepSeek Harness Host 插件: 分叉会话时丢掉子会话从源会话继承来的待领提示词, 让子会话第一个回合回答的是你刚发的那条.
+DeepSeek Harness 插件: 允许从中断回合分叉, 并让新分支先回答你刚发的提示词, 而不是执行源会话遗留的排队消息.
 
-## 现象
+## 从中断处新建分支
+
+在聊天记录里找到被停止或异常结束的回合. 如果原生分支按钮不可用, 点击回合末尾的 `从中断处新建分支`. 即使第一轮就中断, 没有最终回复, 也可以从这里分叉.
+
+分支保留到所选回合的 `turn/end` 为止, 包括最后一条助手文本之后已记录的工具结果. 创建成功后自动打开新会话, 不会继续运行源会话. 正常结束或原生按钮已可用的回合沿用原入口. 仍在运行或没有 `turn/end` 记录的回合不显示补充入口.
+
+## 为什么需要清理队列
 
 如果选中的分叉历史里还有源会话的待领消息, 子会话可能先执行这条消息, 而把你刚发的提示词推到下一轮.
 
 DSH 0.3.0-rc.1 的默认分叉已经排除最后一个完整回合结束后新排队的消息. 如果消息在回合结束前就已排队, 或手动指定的分叉位置包含它, 仍可能发生继承.
-
-## 原因
 
 Fork 用源会话日志的一段前缀给子会话做 seed. 如果这段历史包含 `agent/inbox/spliced` 的插入事件, 却没有包含对应的领取事件, 子会话的 inbox 投影就会重建这条待领消息. `session/end-seed` 只清理未完成的领取状态, 不清空待领队列.
 
@@ -41,7 +45,7 @@ dsh plugin --profile web add "link:$(pwd)"
 dsh plugin --profile web remove dsh-fork-inbox-guard
 ```
 
-只影响 Host 半区, 不注册 Client 模块, 不需要重新构建前端.
+也可以在 DSH 插件管理中添加本地插件目录. 队列清理由 Host 执行, 中断回合的入口由 Client 注册到 `conversation.chat.turnTail`, 不需要重新构建 DSH 前端.
 
 ## 怎么确认它生效了
 
@@ -58,6 +62,6 @@ fork-inbox-guard: 会话 session-xxxx 已取消 1 条继承消息
 ## 已知边界
 
 - 只对新建的子会话生效, 不会反向修好已经建坏的历史会话.
-- 不改 fork 的切点算法, 所以子会话日志里仍会先出现源会话那条 insert, 紧跟一条 canceled 的 splice.
+- 补充入口通过原生 `uiWorkspace.forkSession` 指定切点, 遵循 `session/fork` 权限. 不修改侧栏的默认分叉逻辑, 也不改写历史事件.
 - 依赖 `agent/created` 的 `source` 取值, `Agent.inbox` 和 `SessionHeader.isSeeded`. Harness 的公开 API 在 1.0 之前不保证稳定, 升级 dsh 后请重跑 `just test`.
 - 上游若在 fork 里直接清空子会话 inbox, 本插件会因为 inbox 已空而什么都不做, 不会与之冲突.

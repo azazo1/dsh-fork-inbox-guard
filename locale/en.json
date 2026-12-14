@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session fork helper",
+    "description": "Adds a fork action to interrupted turns when the native action is unavailable. New forks discard inherited pending prompts."
+  }
+}

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <defs>
+    <linearGradient id="fork-guard" x1="18" y1="7" x2="18" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#53B8E8"/>
+      <stop offset="1" stop-color="#5269DA"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#fork-guard)" stroke-width="2.6">
+    <path d="M11 13v10m0-1c0-7 14-1 14-9"/>
+    <circle cx="11" cy="10" r="3"/>
+    <circle cx="11" cy="26" r="3"/>
+    <circle cx="25" cy="10" r="3"/>
+  </g>
+</svg>

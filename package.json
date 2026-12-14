@@ -1,7 +1,7 @@
 {
   "name": "dsh-fork-inbox-guard",
   "version": "0.1.0",
-  "description": "Drop a forked session's inherited pending prompts, so a fork child answers the prompt you send it instead of the source session's unclaimed queue.",
+  "description": "Fork from interrupted chat turns and discard inherited pending prompts in new forks.",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
@@ -11,10 +11,16 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "files": [
     "lib",
+    "client.js",
+    "locale/*.json",
+    "icon.svg",
     "cordis.patch.yml",
     "dsh-plugin.naming.json",
     "README.md",
@@ -51,6 +57,11 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-chat", "@deepseek-ai/dsh-client-ui-workspace"]
     }
   }
 }
