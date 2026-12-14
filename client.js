@@ -6,6 +6,43 @@ window.__ModuleLoader__.load({
     const slot = 'conversation.chat.turnTail'
     const interrupted = new Set(['aborted', 'interrupted', 'error', 'blocked', 'max-tokens'])
 
+    // 只看当前回合. 首步还没结束时, 至少保留已经提交的用户输入.
+    function sideBoundary(entries) {
+      let input
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const { type, event } = entries[i]
+        if (type !== 'event') continue
+        if (event.type === 'turn/end' || event.type === 'session/end-seed') return undefined
+        if (event.type === 'turn/start') break
+        if (event.type === 'step/end') return event.seq
+        if (event.type === 'user/message' && event.surfaceOp === 'append') input ??= event.seq
+      }
+      return input
+    }
+
+    // /side 没有独立的切点钩子. 仅给未指定切点的侧聊请求补 atSeq,
+    // 标题, onCreated, 右侧栏导航和失败提示仍由原插件处理.
+    function installSideBoundary(sessions) {
+      const original = sessions.fork
+      const own = Object.getOwnPropertyDescriptor(sessions, 'fork')
+      let active = true
+      function fork(options) {
+        if (active && options.origin === 'side' && options.atSeq === undefined) {
+          const source = sessions.binding(options.sessionId)?.eventSource
+          const atSeq = source && sideBoundary(source.getSnapshot().entries)
+          if (atSeq !== undefined) options = { ...options, atSeq }
+        }
+        return original.call(this, options)
+      }
+      sessions.fork = fork
+      return () => {
+        active = false
+        if (sessions.fork !== fork) return
+        if (own) Object.defineProperty(sessions, 'fork', own)
+        else delete sessions.fork
+      }
+    }
+
     // 与原生操作行一致: 最后一条文本后还有工具或其他可见内容时, 原生分支不可用.
     function needsBranch(snapshot, turn) {
       if (!interrupted.has(turn.end?.data.reason.kind)) return false
@@ -59,8 +96,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'uiWorkspace'],
+      inject: ['slots', 'locale', 'uiWorkspace', 'sessions'],
       apply(ctx) {
+        ctx.effect(() => installSideBoundary(ctx.sessions))
         ctx.effect(() => ctx.locale.register(ns, {
           zh: { branch: '从中断处新建分支', pending: '正在创建分支...', failed: '分支操作失败. ' },
           en: { branch: 'Fork from interruption', pending: 'Creating fork...', failed: 'Fork failed. ' },
