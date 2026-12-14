@@ -37,10 +37,34 @@ function agent({ seeded, nextTurn = [], nextStep = [], ownEvents = [] }) {
 function context() {
   const listeners = new Map()
   const logged = []
+  const sections = []
+  const systemPrompt = {
+    getSectionOrder(name) {
+      assert.equal(name, 'PLAN_POLICY')
+      return 100
+    },
+    section(section) {
+      sections.push(section)
+      return () => {
+        const index = sections.indexOf(section)
+        if (index !== -1) sections.splice(index, 1)
+      }
+    },
+  }
   return {
     ctx: {
       on(event, listener) { listeners.set(event, listener) },
       logger: { info(message) { logged.push(message) } },
+      get(name) { return name === 'systemPrompt' ? systemPrompt : undefined },
+      inject(deps, callback) {
+        assert.deepEqual(deps, ['systemPrompt'])
+        callback({ get: name => name === 'systemPrompt' ? systemPrompt : undefined })
+      },
+    },
+    async assemble(assembly, context = {}) {
+      const listener = listeners.get('system-prompt/assemble')
+      if (listener === undefined) throw new Error('no system-prompt/assemble listener')
+      return listener(assembly, context, async () => assembly)
     },
     emit(event, payload) {
       const listener = listeners.get(event)
@@ -48,12 +72,50 @@ function context() {
       return listener(payload)
     },
     logged,
+    sections,
   }
 }
 
 test('exports the plugin module name and a function plugin form', () => {
   assert.equal(name, 'dsh-fork-inbox-guard')
   assert.equal(typeof apply, 'function')
+})
+
+test('side 会话提示强调继承历史仅作参考, 普通会话不注入', () => {
+  const harness = context()
+  apply(harness.ctx)
+  assert.equal(harness.sections.length, 1)
+  const section = harness.sections[0]
+  assert.equal(section.name, 'fork-inbox-guard:side-policy')
+  const sidePrompt = section.text({ session: { header: { origin: 'side' } } })
+  assert.match(sidePrompt, /inherited history/)
+  assert.match(sidePrompt, /reference context only/)
+  assert.match(sidePrompt, /Only messages submitted in this side conversation/)
+  assert.equal(section.text({ session: { header: {} } }), '')
+  assert.ok(section.retirement)
+})
+
+test('检测到新版内置 sidechat:policy 时剔除 fallback 提示词', async () => {
+  const harness = context()
+  apply(harness.ctx)
+  assert.equal(harness.sections.length, 1)
+  const builtin = { name: 'sidechat:policy', order: 100, text: 'built-in' }
+  const assembly = {
+    sections: [builtin, ...harness.sections],
+  }
+  await harness.assemble(assembly, { session: { header: { origin: 'side' } } })
+  assert.equal(harness.sections.length, 0)
+  assert.deepEqual(assembly.sections, [builtin])
+})
+
+test('旧版没有内置 sidechat:policy 时保留 fallback 提示词', async () => {
+  const harness = context()
+  apply(harness.ctx)
+  const assembly = { sections: [...harness.sections] }
+  await harness.assemble(assembly, { session: { header: { origin: 'side' } } })
+  assert.equal(harness.sections.length, 1)
+  assert.equal(assembly.sections.length, 1)
+  assert.equal(assembly.sections[0].name, 'fork-inbox-guard:side-policy')
 })
 
 test('flags pending input a seeded startup agent inherited', () => {
