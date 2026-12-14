@@ -1,12 +1,12 @@
 # dsh-fork-inbox-guard
 
-DeepSeek Harness 插件: 允许从中断回合分叉, 并让新分支先回答你刚发的提示词, 而不是执行源会话遗留的排队消息.
+DeepSeek Harness 插件: 启用中断回合的原生分叉按钮, 并让新分支先回答你刚发的提示词, 而不是执行源会话遗留的排队消息.
 
-## 从中断处新建分支
+## 启用中断回合的原生分支按钮
 
-在聊天记录里找到被停止或异常结束的回合. 如果原生分支按钮不可用, 点击回合末尾的 `从中断处新建分支`. 即使第一轮就中断, 没有最终回复, 也可以从这里分叉.
+在聊天记录里找到被停止或异常结束的回合. 插件会启用回合末尾原有的分支按钮, 不新增按钮或操作行. 点击原生分支图标即可创建分叉会话.
 
-分支保留到所选回合的 `turn/end` 为止, 包括最后一条助手文本之后已记录的工具结果. 创建成功后自动打开新会话, 不会继续运行源会话. 正常结束或原生按钮已可用的回合沿用原入口. 仍在运行或没有 `turn/end` 记录的回合不显示补充入口.
+启用仍遵循 `session/fork` 权限. 分支保留到所选回合的 `turn/end` 为止, 包括最后一条助手文本之后已记录的工具结果. 点击后沿用原生 `forkAt` 流程打开新会话, 不会继续运行源会话. 正常结束的回合保持原生禁用规则, 仍在运行或没有 `turn/end` 记录的回合不受影响. 如果中断回合没有任何已记录的助手文本, 原生视图不会显示操作行, 插件也不会创建替代按钮.
 
 ## 在进行中的回合使用 /side
 
@@ -51,7 +51,7 @@ dsh plugin --profile web add "link:$(pwd)"
 dsh plugin --profile web remove dsh-fork-inbox-guard
 ```
 
-也可以在 DSH 插件管理中添加本地插件目录. 队列清理由 Host 执行, 中断回合的入口由 Client 注册到 `conversation.chat.turnTail`, 不需要重新构建 DSH 前端.
+也可以在 DSH 插件管理中添加本地插件目录. 队列清理由 Host 执行, 中断回合的按钮由 Client 原地包装 `conversation.chat.node` 的 `turn-tail` 渲染器启用, 不需要重新构建 DSH 前端.
 
 ## 怎么确认它生效了
 
@@ -68,6 +68,6 @@ fork-inbox-guard: 会话 session-xxxx 已取消 1 条继承消息
 ## 已知边界
 
 - 只对新建的子会话生效, 不会反向修好已经建坏的历史会话.
-- 补充入口通过原生 `uiWorkspace.forkSession` 指定切点, 遵循 `session/fork` 权限. 不修改侧栏的默认分叉逻辑, 也不改写历史事件.
+- 启用按钮通过包装原生 `turn-tail` 渲染器实现, 保留原生 `forkAt` 流程与 `session/fork` 权限检查. 不修改侧栏的默认分叉逻辑, 也不改写历史事件.
 - 依赖 `agent/created` 的 `source` 取值, `Agent.inbox` 和 `SessionHeader.isSeeded`. Harness 的公开 API 在 1.0 之前不保证稳定, 升级 dsh 后请重跑 `just test`.
 - 上游若在 fork 里直接清空子会话 inbox, 本插件会因为 inbox 已空而什么都不做, 不会与之冲突.

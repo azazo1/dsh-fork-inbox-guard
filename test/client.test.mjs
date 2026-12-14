@@ -4,71 +4,102 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { Context } from '@deepseek-ai/cordis'
 
-// 只捕获槽位交给按钮的操作, 不渲染界面.
+// 只捕获渲染调用的参数, 不渲染界面.
 const code = await readFile(new URL(import.meta.resolve('dsh-fork-inbox-guard/client')), 'utf8')
 function loadPlugin() {
   let entry
   const loader = { load(module) { entry = module } }
   runInNewContext(code, { window: { __ModuleLoader__: loader } })
-  return entry.factory(() => ({ createElement: (_, props) => props }))
+  return entry.factory(() => ({ createElement: (type, props) => ({ type, props }) }))
 }
 
-function mount(uiWorkspace = {}) {
+function mount(uiWorkspace = {}, native = function NativeTurnTail() {}) {
   let view
+  const registrations = []
+  const entry = { options: { key: 'turn-tail', priority: 0 }, component: native }
+  const entries = [entry]
+  const slots = {
+    inject(name, install) { install() },
+    subscribe(name, listener) { return () => {} },
+    entries(name) { return name === 'conversation.chat.node' ? entries : [] },
+    entriesOfSlot(name) { return name === 'conversation.chat.node' ? entries : [] },
+    register(options, component) {
+      registrations.push(options)
+      return () => {}
+    },
+  }
+  const cleanups = []
   loadPlugin().apply({
     uiWorkspace,
-    effect() {},
-    slots: {
-      inject(name, install) { install() },
-      register(options, component) {
-        assert.equal(options.name, 'conversation.chat.turnTail')
-        view = component
+    sessions: {},
+    slots,
+    effect(fn) {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return cleanup
+    },
+  })
+  function turnProps(kind, overrides = {}) {
+    const node = {
+      kind: 'turn-tail',
+      location: {
+        kind: 'turn',
+        turn: { end: kind && { type: 'turn/end', data: { reason: { kind } } } },
       },
-    },
-  })
-  return (kind, { allowed = true, closing = null, unavailable = false, nodes = [] } = {}) => view({
-    sessionId: 'source', seq: closing?.finalNode.seq ?? 12,
-    turn: {
-      turn: 1,
-      end: kind && { type: 'turn/end', seq: 12, data: { reason: { kind } } },
-      data: new Map([['turn-tail', { closing, branchUnavailable: unavailable }]]),
-    },
-    useAccess: action => allowed && action === 'session/fork',
-    useChat: select => select({ locations: { getTurn: () => [...nodes.keys()] }, nodes: new Map(nodes.entries()) }),
-  })
+      data: { turn: 1, seq: 12, closing: { finalNode: { seq: 5 }, blocks: [], time: 1 }, branchUnavailable: true },
+      ...overrides,
+    }
+    const useAccess = action => action === 'session/fork'
+    const forkAt = () => {}
+    const props = {
+      node, useAccess, forkAt, openFile() {}, renderSlot() { return null }, t: key => key,
+      useChat: selector => selector({ marker: 'snapshot' }),
+    }
+    return { props, node, forkAt }
+  }
+  return {
+    native, entry, slots, registrations, turnProps,
+    wrapper: entry.component,
+    dispose() { cleanups.reverse().forEach(fn => fn()) },
+  }
 }
 
-test('首轮中断没有最终文本也能分叉, 只打开成功创建的子会话', async () => {
-  const opened = []
-  const action = mount({
-    async forkSession(source, _, { atSeq }) { return `${source}:${atSeq}` },
-    openSession(id) { opened.push(id) },
-  })
-  await action('interrupted').fork()
-  assert.deepEqual(opened, ['source:12'])
+test('启用中断回合的原生分支按钮, 不新增自定义按钮或槽位', () => {
+  const harness = mount()
+  assert.notEqual(harness.wrapper, harness.native)
+  assert.equal(harness.registrations.filter(options => options.name === 'conversation.chat.turnTail').length, 0)
+  const { props, node, forkAt } = harness.turnProps('interrupted')
+  const view = harness.wrapper(props)
+  assert.equal(view.type, harness.native)
+  assert.equal(view.props.node.data.branchUnavailable, false)
+  assert.equal(node.data.branchUnavailable, true)
+  assert.equal(view.props.forkAt, forkAt)
+  assert.equal(view.props.useAccess, props.useAccess)
+  assert.equal(view.props.useChat(() => true), false)
+  assert.equal(view.props.useChat(snapshot => snapshot.marker), 'snapshot')
 })
 
-test('中止时按回合结束而非助手消息分叉, 失败不跳转', async () => {
-  const calls = []
-  const action = mount({
-    async forkSession(source, _, { atSeq }) {
-      calls.push(atSeq)
-      throw new Error()
-    },
-    openSession(id) { calls.push(id) },
-  })
-  const closing = { finalNode: { seq: 5 } }
-  await assert.rejects(action('aborted', { closing, unavailable: true }).fork())
-  assert.deepEqual(calls, [12])
-  assert.ok(action('error', { closing, nodes: [{ kind: 'tool', anchorSeq: 8 }, { kind: 'turn-tail', anchorSeq: 12 }] }))
+test('正常结束和没有原生操作行的中断回合保持原样', () => {
+  const harness = mount()
+  for (const kind of ['completed', 'error']) {
+    const { props } = harness.turnProps(kind)
+    if (kind === 'error') {
+      props.node.data.closing = null
+    }
+    const view = harness.wrapper(props)
+    assert.equal(view.type, harness.native)
+    assert.equal(view.props, props)
+    assert.equal(props.node.data.branchUnavailable, true)
+  }
+  const running = harness.turnProps(undefined)
+  assert.equal(harness.wrapper(running.props).props, running.props)
 })
 
-test('正常结束, 尚未结束, 无权限和原生按钮可用时均不添加入口', () => {
-  const action = mount()
-  assert.equal(action('completed'), null)
-  assert.equal(action(undefined), null)
-  assert.equal(action('interrupted', { allowed: false }), null)
-  assert.equal(action('aborted', { closing: { finalNode: { seq: 5 } } }), null)
+test('卸载后恢复原生 turn-tail 渲染器', () => {
+  const harness = mount()
+  assert.notEqual(harness.entry.component, harness.native)
+  harness.dispose()
+  assert.equal(harness.entry.component, harness.native)
 })
 
 test('/side 从当前回合最近的完整 step 分叉, 不复制运行中的工具调用', async () => {
@@ -89,9 +120,11 @@ test('/side 从当前回合最近的完整 step 分叉, 不复制运行中的工
   const sessions = new Sessions()
   const ctx = new Context()
   ctx.reflect.provide('sessions', sessions, undefined)
-  ctx.provide('slots', { inject() {} })
-  ctx.provide('locale', { register: () => () => {} })
-  ctx.provide('uiWorkspace', {})
+  ctx.provide('slots', {
+    subscribe: () => () => {},
+    entries: () => [],
+    entriesOfSlot: () => [],
+  })
   const plugin = ctx.plugin(loadPlugin())
   await plugin
   const side = Object.freeze({ sessionId: 'source', origin: 'side', increaseTitle: true })

@@ -1,9 +1,9 @@
 window.__ModuleLoader__.load({
   id: 'dsh-fork-inbox-guard',
   factory(require) {
-    const { createElement: h, useState } = require('react')
-    const ns = 'dsh-fork-inbox-guard'
-    const slot = 'conversation.chat.turnTail'
+    const { createElement: h } = require('react')
+    const nodeSlot = 'conversation.chat.node'
+    const turnTailKey = 'turn-tail'
     const interrupted = new Set(['aborted', 'interrupted', 'error', 'blocked', 'max-tokens'])
 
     // 只看当前回合. 首步还没结束时, 至少保留已经提交的用户输入.
@@ -43,82 +43,100 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // 与原生操作行一致: 最后一条文本后还有工具或其他可见内容时, 原生分支不可用.
-    function needsBranch(snapshot, turn) {
-      if (!interrupted.has(turn.end?.data.reason.kind)) return false
-      const tail = turn.data.get('turn-tail')
-      if (!tail?.closing || tail.branchUnavailable) return true
-      const keys = snapshot.locations.getTurn(turn.turn)
-      for (let i = keys.length - 1; i >= 0; i--) {
-        const node = snapshot.nodes.get(keys[i])
-        if (!node || ['turn-tail', 'turn-process', 'turn-max-tokens'].includes(node.kind)) continue
-        return node.anchorSeq > tail.closing.finalNode.seq
-      }
-      return false
+    function isInterruptedTurn(node) {
+      const location = node?.location
+      if (location?.kind !== 'turn' && location?.kind !== 'step') return false
+      const reason = location.turn?.end?.data?.reason
+      return reason !== undefined && interrupted.has(reason.kind)
     }
 
-    function BranchButton({ fork, t }) {
-      const [pending, setPending] = useState(false)
-      const [error, setError] = useState(null)
-      async function onClick() {
-        setPending(true)
-        setError(null)
-        try {
-          await fork()
-        } catch (cause) {
-          setError(cause?.message || String(cause))
-        } finally {
-          setPending(false)
+    // 保留原生 TurnTailNodeView 的图标, 操作行, 权限和 forkAt 逻辑, 只放开
+    // 中断回合的禁用状态. 原组件用第一个 useChat 计算 hasLaterChatNode.
+    function enableNativeBranch(original) {
+      return function EnabledTurnTail(props) {
+        const { node, useChat } = props
+        if (!isInterruptedTurn(node) || !node.data?.closing || typeof useChat !== 'function') {
+          return h(original, props)
         }
+        let calls = 0
+        function useEnabledBranchChat(selector) {
+          const first = calls++ === 0
+          return useChat(first ? () => false : selector)
+        }
+        const data = { ...node.data, branchUnavailable: false }
+        return h(original, { ...props, node: { ...node, data }, useChat: useEnabledBranchChat })
       }
-      return h('div', null,
-        h('style', null, `
-          .dsh-fork-inbox-guard-action {
-            color: var(--dsw-alias-label-secondary);
-            background: transparent;
-            font: inherit;
-            font-size: var(--dsh-content-font-size-secondary, 13px);
-            border: 0;
-            border-radius: var(--dsw-radius-sm);
-            padding: 4px 8px;
-            min-height: 28px;
-            cursor: pointer;
+    }
+
+    // 原生分支按钮的禁用状态来自 TurnTailNodeView 的 props. 通过原地包装其
+    // slot 条目保留原有 children, locale 和 inject 座位, 不写历史事件.
+    function installNativeBranchEnabler(ctx) {
+      const slots = ctx.slots
+      let wrapped
+      let sentinel
+      let active = true
+
+      function restore() {
+        if (wrapped?.entry.component === wrapped.wrapper) wrapped.entry.component = wrapped.original
+        wrapped = undefined
+      }
+
+      function notifyChange() {
+        if (!active) return
+        if (sentinel !== undefined) {
+          sentinel()
+          sentinel = undefined
+        }
+        const priorities = slots.entries(nodeSlot)
+          .filter(entry => entry.options.key === turnTailKey)
+          .map(entry => entry.options.priority ?? 0)
+        const priority = Math.max(-1, ...priorities) + 1
+        const options = {
+          name: nodeSlot, key: turnTailKey, priority,
+        }
+        // 生命周期由本插件显式管理, 避免哨兵条目随 effect 先于恢复步骤卸载.
+        const core = slots._core
+        sentinel = typeof core?.register === 'function'
+          ? core.register(options, () => null)
+          : slots.register(options, () => null)
+      }
+
+      function sync() {
+        if (!active) return
+        const entries = slots.entriesOfSlot ? slots.entriesOfSlot(nodeSlot) : slots.entries(nodeSlot)
+        const winner = entries.find(entry => entry.options.key === turnTailKey)
+        if (wrapped && (wrapped.entry !== winner || wrapped.entry.component !== wrapped.wrapper)) {
+          restore()
+        }
+        if (!winner || wrapped) return
+        const original = winner.component
+        if (original == null || (typeof original !== 'function' && typeof original !== 'object')) return
+        const wrapper = enableNativeBranch(original)
+        winner.component = wrapper
+        wrapped = { entry: winner, original, wrapper }
+        notifyChange()
+      }
+
+      ctx.effect(() => {
+        const unsubscribe = slots.subscribe(nodeSlot, sync)
+        sync()
+        return () => {
+          active = false
+          unsubscribe()
+          restore()
+          if (sentinel !== undefined) {
+            sentinel()
+            sentinel = undefined
           }
-          .dsh-fork-inbox-guard-action:hover { background: var(--dsw-alias-interactive-bg-hover); }
-          .dsh-fork-inbox-guard-action:focus-visible { outline: 2px solid currentColor; }
-          .dsh-fork-inbox-guard-action:disabled { cursor: progress; }
-        `),
-        h('button', {
-          className: 'dsh-fork-inbox-guard-action', type: 'button', onClick, disabled: pending, 'aria-busy': pending,
-        }, t(pending ? 'pending' : 'branch')),
-        error && h('div', { role: 'alert', style: { overflowWrap: 'anywhere' } }, t('failed'), error),
-      )
+        }
+      })
     }
 
     return {
-      inject: ['slots', 'locale', 'uiWorkspace', 'sessions'],
+      inject: ['slots', 'sessions'],
       apply(ctx) {
         ctx.effect(() => installSideBoundary(ctx.sessions))
-        ctx.effect(() => ctx.locale.register(ns, {
-          zh: { branch: '从中断处新建分支', pending: '正在创建分支...', failed: '分支操作失败. ' },
-          en: { branch: 'Fork from interruption', pending: 'Creating fork...', failed: 'Fork failed. ' },
-        }))
-        ctx.slots.inject(slot, () => ctx.slots.register({
-          name: slot, id: ns, locale: ns, order: 30,
-        }, function InterruptedTurn({ turn, useAccess, useChat, sessionId, t }) {
-          const allowed = useAccess('session/fork')
-          const needed = useChat(snapshot => needsBranch(snapshot, turn))
-          if (!allowed || !needed) return null
-          // 槽位的 seq 可能是较早的助手消息, 必须按 turn/end 保留后续工具结果.
-          const atSeq = turn.end.seq
-          return h(BranchButton, {
-            t,
-            async fork() {
-              const child = await ctx.uiWorkspace.forkSession(sessionId, undefined, { atSeq })
-              ctx.uiWorkspace.openSession(child)
-            },
-          })
-        }))
+        installNativeBranchEnabler(ctx)
       },
     }
   },
